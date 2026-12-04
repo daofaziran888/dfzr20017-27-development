@@ -42,8 +42,10 @@ class EndangermentService(BaseModuleService):
 
         return super()._create_entry(values)
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        result = super()._run_action(entry_id, action)
+    def _run_action(
+        self, entry_id: int, action: str, values: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        result = super()._run_action(entry_id, action, values)
         if result[0] is not None and action == "评定等级":
             entry = result[0]
             level = entry.get("濒危等级", "")

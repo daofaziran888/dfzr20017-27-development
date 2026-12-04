@@ -15,6 +15,11 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 需要在同一事务里读写的模块；默认只写自身模块。
+    EDIT_MODULES: tuple[str, ...] = ()
+
+    def _edit_scope(self) -> tuple[str, ...]:
+        return self.EDIT_MODULES or (self.MODULE,)
 
     def list_entries(
         self,
@@ -64,11 +69,22 @@ class BaseModuleService:
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        values: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        # 动作携带的字段值供逐场登记等场景使用，写事务结束后不再保留。
+        with store.edit(*self._edit_scope()):
+            return self._run_action(entry_id, action, values or {})
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(
+        self,
+        entry_id: int,
+        action: str,
+        values: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"

@@ -180,6 +180,175 @@ def get_cooperations_for_rights(cooperation_partner: str) -> list[dict[str, Any]
             if r.get("合作方") == cooperation_partner and r.get("status") == "已确认"]
 
 
+# ---- 民俗节庆逐场办结 ----
+
+FESTIVAL_VOUCHER_MODULE = "festival_voucher"
+FESTIVAL_RESULTS = ["实际举办", "取消", "改期"]
+VOUCHER_PENDING = "待核"
+VOUCHER_VERIFIED = "核销成功"
+VOUCHER_CORRECTED = "已更正"
+VOUCHER_VOID = "已作废"
+
+_RESULT_ALIASES = {
+    "实际举办": "实际举办",
+    "已举办": "实际举办",
+    "举办": "实际举办",
+    "举办完成": "实际举办",
+    "正常举办": "实际举办",
+    "取消": "取消",
+    "已取消": "取消",
+    "场次取消": "取消",
+    "改期": "改期",
+    "已改期": "改期",
+    "延期": "改期",
+    "变更": "改期",
+}
+
+
+def normalize_festival_result(value: Any) -> str | None:
+    """把各入口传入的办理结果收敛到三种标准值。"""
+    text = str(value or "").strip()
+    return _RESULT_ALIASES.get(text)
+
+
+def year_of(value: Any) -> str:
+    """从日期或年度字符串里取出四位年份。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = __import__("re").search(r"(19|20)\d{2}", text)
+    return match.group(0) if match else ""
+
+
+def festival_session_label(entry: dict[str, Any]) -> str:
+    """场次标识：优先取登记的场次，缺失时用记录 id 兜底，确保逐场可区分。"""
+    label = str(entry.get("场次") or "").strip()
+    return label or f"第{entry.get('id')}场"
+
+
+def festival_application_no(entry: dict[str, Any]) -> str:
+    """原申请号：同一节庆的多场记录共用登记编号。"""
+    return str(entry.get("登记编号") or "").strip() or f"FEST-{entry.get('id')}"
+
+
+def voucher_rows() -> list[dict[str, Any]]:
+    return list(store.internal_rows(FESTIVAL_VOUCHER_MODULE))
+
+
+def find_voucher(voucher_no: str) -> dict[str, Any] | None:
+    text = str(voucher_no or "").strip()
+    if not text:
+        return None
+    return next(
+        (row for row in voucher_rows()
+         if str(row.get("凭证编号") or "") == text),
+        None,
+    )
+
+
+def current_voucher_for_session(application: str, session: str) -> dict[str, Any] | None:
+    """返回某场次当前有效的办结凭证；历史版本仍留在凭证表里可查。"""
+    matches = [
+        row for row in voucher_rows()
+        if str(row.get("登记编号") or "") == application
+        and str(row.get("场次") or "") == session
+        and bool(row.get("是否有效"))
+    ]
+    return max(matches, key=lambda row: int(row.get("id", 0)), default=None)
+
+
+def session_entries_for_application(application: str, rows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """按原申请号找到该节庆的所有场次。"""
+    festival_rows = rows if rows is not None else store.rows("festival")
+    return [
+        row for row in festival_rows
+        if festival_application_no(row) == str(application or "").strip()
+    ]
+
+
+def festival_pending_reason(voucher: dict[str, Any] | None, year: str) -> str | None:
+    """年报只收“实际举办且核销成功、且属于报告年度”的场次，否则给出待核原因。"""
+    if voucher is None:
+        return "待核：该场次尚未办结，没有办结凭证"
+    if not bool(voucher.get("是否有效")):
+        return f"待核：办结凭证{voucher.get('凭证编号')}已更正或作废，原场次须使用最新凭证"
+    result = voucher.get("办理结果")
+    if result != "实际举办":
+        return f"待核：场次{voucher.get('场次')}办理结果为「{result or '未知'}」，未实际举办"
+    voucher_year = str(voucher.get("所属年度") or year_of(voucher.get("举办日期")))
+    if not voucher_year:
+        return "待核：办结凭证缺少实际举办日期，无法确认所属年度"
+    if str(year or "") and voucher_year != str(year):
+        return f"待核：场次{voucher.get('场次')}实际举办于{voucher_year}年，不属于{year}年度"
+    if voucher.get("核验状态") != VOUCHER_VERIFIED:
+        return f"待核：场次{voucher.get('场次')}尚未经统筹逐场核销"
+    return None
+
+
+def festival_voucher_detail(voucher: dict[str, Any]) -> dict[str, Any]:
+    """凭证的可查询投影，保留历史版本信息。"""
+    return {
+        "凭证编号": voucher.get("凭证编号"),
+        "节庆名称": voucher.get("节庆名称"),
+        "登记编号": voucher.get("登记编号"),
+        "场次": voucher.get("场次"),
+        "举办日期": voucher.get("举办日期"),
+        "办理结果": voucher.get("办理结果"),
+        "所属年度": voucher.get("所属年度"),
+        "核验状态": voucher.get("核验状态"),
+        "版本号": voucher.get("版本号", 1),
+        "上一凭证": voucher.get("上一凭证", ""),
+        "是否有效": bool(voucher.get("是否有效")),
+        "关联年报": voucher.get("关联年报", ""),
+        "备注说明": voucher.get("备注说明", ""),
+    }
+
+
+def festival_progress(application: str) -> dict[str, Any]:
+    """按原申请查询各场真实进度；结案中断后据此续办，不重复计入已确认的场。"""
+    entries = session_entries_for_application(application)
+    sessions = []
+    for entry in entries:
+        session = festival_session_label(entry)
+        voucher = current_voucher_for_session(application, session)
+        history = [
+            festival_voucher_detail(row) for row in voucher_rows()
+            if str(row.get("登记编号") or "") == str(application)
+            and str(row.get("场次") or "") == session
+        ]
+        sessions.append({
+            "festival_id": entry.get("id"),
+            "节庆名称": entry.get("节庆名称"),
+            "登记编号": application,
+            "场次": session,
+            "安排状态": entry.get("status"),
+            "办理状态": entry.get("办理状态") or ("已办结" if voucher else "待办理"),
+            "举办日期": entry.get("举办日期") or (voucher or {}).get("举办日期", ""),
+            "办理结果": entry.get("办理结果") or (voucher or {}).get("办理结果", ""),
+            "办结凭证号": entry.get("办结凭证号") or (voucher or {}).get("凭证编号", ""),
+            "核验状态": (voucher or {}).get("核验状态", VOUCHER_PENDING),
+            "凭证历史": history,
+        })
+    closed = [item for item in sessions if item["办结凭证号"]]
+    held = [
+        item for item in sessions
+        if item["办理结果"] == "实际举办"
+        and item["核验状态"] == VOUCHER_VERIFIED
+    ]
+    return {
+        "application": application,
+        "sessions": sessions,
+        "total": len(sessions),
+        "closed": len(closed),
+        "verified_held": len(held),
+        "pending": len(sessions) - len(closed),
+    }
+
+
+def find_festival_sessions_by_voucher_numbers(numbers: list[str]) -> list[dict[str, Any]]:
+    return [voucher for voucher in (find_voucher(number) for number in numbers) if voucher]
+
+
 # ---- 年度报告聚合 ----
 
 def aggregate_annual_data(year: str) -> dict[str, Any]:
@@ -197,6 +366,23 @@ def aggregate_annual_data(year: str) -> dict[str, Any]:
 
     for mod in modules:
         rows = store.rows(mod)
+        if mod == "festival":
+            # 节庆只统计本年实际举办且核销成功的场次，整体“已确认”不算举办。
+            held = [
+                row for row in voucher_rows()
+                if row.get("办理结果") == "实际举办"
+                and row.get("核验状态") == VOUCHER_VERIFIED
+                and bool(row.get("是否有效"))
+                and str(row.get("所属年度") or year_of(row.get("举办日期"))) == str(year)
+            ]
+            summary[mod] = {
+                "total": len(rows),
+                "confirmed": len(held),
+                "pending": sum(1 for row in rows if row.get("pending")),
+                "held_sessions": len(held),
+            }
+            total_confirmed += len(held)
+            continue
         confirmed = [r for r in rows if r.get("status") == "已确认"]
         total_confirmed += len(confirmed)
         summary[mod] = {

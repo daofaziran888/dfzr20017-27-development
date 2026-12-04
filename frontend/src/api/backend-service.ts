@@ -1,8 +1,27 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type {
+  ActionResult,
+  EntryRow,
+  FestivalProgress,
+  FestivalVoucher,
+  OverviewResult,
+  PageResult,
+} from '@/data/types'
 
 export { moduleMeta }
+
+export async function fetchFestivalProgress(application: string): Promise<FestivalProgress> {
+  const response = await request(`/api/business/festival-progress/${encodeURIComponent(application)}`)
+  if (!response.ok) throw new Error('节庆进度读取失败')
+  return await response.json()
+}
+
+export async function fetchFestivalVouchers(year: string): Promise<FestivalVoucher[]> {
+  const response = await request(`/api/business/festival-vouchers/${encodeURIComponent(year)}`)
+  if (!response.ok) throw new Error('节庆办结凭证读取失败')
+  return await response.json()
+}
 
 export async function listEntries(
   key: string,
@@ -38,10 +57,11 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  values: Record<string, string> = {},
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, values }),
   })
   return await response.json()
 }

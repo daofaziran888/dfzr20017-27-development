@@ -7,6 +7,7 @@ from app.business import (
     aggregate_annual_data,
     calculate_funding_priority,
     count_master_trainings,
+    festival_progress,
     get_endangerment_level,
     get_inheritor_names,
     get_heritage_item_names,
@@ -15,6 +16,7 @@ from app.business import (
     get_workshop_names,
     get_document_titles,
 )
+from app.services.annual_report import AnnualReportService
 
 router = APIRouter(prefix="/api/business", tags=["跨模块业务"])
 
@@ -74,3 +76,15 @@ def restoration_recommendations() -> list[dict]:
 def aggregate_report(year: str) -> dict:
     """聚合所有模块数据，用于生成年度报告。"""
     return aggregate_annual_data(year)
+
+
+@router.get("/festival-progress/{application}")
+def festival_progress_detail(application: str) -> dict:
+    """按原申请号查各场真实进度；办结中断后可据此续办。"""
+    return festival_progress(application)
+
+
+@router.get("/festival-vouchers/{year}")
+def festival_vouchers_for_year(year: str) -> list[dict]:
+    """年报工作台：本年可关联的节庆办结凭证及待核原因。"""
+    return AnnualReportService().festival_candidates(year)
